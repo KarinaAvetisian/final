@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -36,13 +37,12 @@ func UpdateTask(t *Task) error {
 		return fmt.Errorf("update task: %w", err)
 	}
 
-	// Проверяем, обновилась ли хотя бы одна строка
 	affected, err := res.RowsAffected()
 	if err != nil {
 		return fmt.Errorf("rowsAffected: %w", err)
 	}
 	if affected == 0 {
-		return fmt.Errorf("Задача не найдена") // Тест ожидает эту ошибку, если ID фейковый
+		return fmt.Errorf("Задача не найдена")
 	}
 
 	return nil
@@ -61,8 +61,9 @@ func GetTask(id string) (*Task, error) {
 	var t Task
 	err := row.Scan(&t.ID, &t.Date, &t.Title, &t.Comment, &t.Repeat)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, fmt.Errorf("task not found")
+
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
 		}
 		return nil, fmt.Errorf("scan task: %w", err)
 	}
@@ -75,13 +76,12 @@ func DeleteTask(id string) error {
 		return fmt.Errorf("delete task: %w", err)
 	}
 
-	// Проверяем, удалилась ли запись физически
 	affected, err := res.RowsAffected()
 	if err != nil {
 		return fmt.Errorf("rowsAffected: %w", err)
 	}
 	if affected == 0 {
-		return fmt.Errorf("Задача не найдена") // Требуется тестом TestDelTask
+		return fmt.Errorf("Задача не найдена")
 	}
 
 	return nil
@@ -104,12 +104,13 @@ func GetTasks(limit int, search string) ([]*Task, error) {
 			search, limit,
 		)
 	} else if len(search) == 10 && search[2] == '.' && search[5] == '.' {
-		yyyy := search[6:10]
-		mm := search[3:5]
-		dd := search[0:2]
+		t, parseErr := time.Parse("02.01.2006", search)
+		if parseErr != nil {
+			return nil, fmt.Errorf("parse search date: %w", parseErr)
+		}
 		rows, err = DB.Query(
 			`SELECT id,date,title,comment,repeat FROM scheduler WHERE date=? ORDER BY date LIMIT ?`,
-			yyyy+mm+dd, limit,
+			t.Format("20060102"), limit,
 		)
 	} else {
 		like := "%" + search + "%"
@@ -126,7 +127,7 @@ func GetTasks(limit int, search string) ([]*Task, error) {
 	}
 	defer rows.Close()
 
-	var res []*Task
+	res := []*Task{}
 	for rows.Next() {
 		var t Task
 		if err := rows.Scan(&t.ID, &t.Date, &t.Title, &t.Comment, &t.Repeat); err != nil {
@@ -137,10 +138,6 @@ func GetTasks(limit int, search string) ([]*Task, error) {
 
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("rows iteration: %w", err)
-	}
-
-	if res == nil {
-		res = []*Task{}
 	}
 
 	return res, nil

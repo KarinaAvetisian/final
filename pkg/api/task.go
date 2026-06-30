@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -25,6 +26,25 @@ type addTaskReq struct {
 	Title   string `json:"title"`
 	Comment string `json:"comment"`
 	Repeat  string `json:"repeat"`
+}
+
+func writeJSON(w http.ResponseWriter, statusCode int, data any) {
+	w.Header().Set("Content-Type", "application/json; charset=UTF-8")
+	w.WriteHeader(statusCode)
+	_ = json.NewEncoder(w).Encode(data)
+}
+
+func writeError(w http.ResponseWriter, statusCode int, message string) {
+	writeJSON(w, statusCode, map[string]string{"error": message})
+}
+func parseContextTime(r *http.Request) time.Time {
+	nowStr := r.URL.Query().Get("now")
+	if nowStr != "" {
+		if t, err := time.Parse(dateFormat, nowStr); err == nil {
+			return t
+		}
+	}
+	return time.Now()
 }
 
 func parseDate(s string, now time.Time) (string, error) {
@@ -116,175 +136,159 @@ func validRepeat(rep string) bool {
 	return false
 }
 
-func writeError(w http.ResponseWriter, message string) {
-	w.Header().Set("Content-Type", "application/json; charset=UTF-8")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
-}
-
-func writeJSON(w http.ResponseWriter, statusCode int, data any) {
-	w.Header().Set("Content-Type", "application/json; charset=UTF-8")
-	w.WriteHeader(statusCode)
-	_ = json.NewEncoder(w).Encode(data)
-}
-
 func TaskHandler(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
-		var req addTaskReq
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeError(w, errInvalidJSON)
-			return
-		}
-
-		nowStr := r.URL.Query().Get("now")
-		var now time.Time
-		if nowStr != "" {
-			var errNow error
-			now, errNow = time.Parse(dateFormat, nowStr)
-			if errNow != nil {
-				now = time.Now()
-			}
-		} else {
-			now = time.Now()
-		}
-		todayStr := now.Format(dateFormat)
-
-		date, err := parseDate(req.Date, now)
-		if err != nil {
-			writeError(w, err.Error())
-			return
-		}
-
-		title := strings.TrimSpace(req.Title)
-		if title == "" {
-			writeError(w, "Не указан заголовок задачи")
-			return
-		}
-
-		repeat := strings.TrimSpace(req.Repeat)
-		if !validRepeat(repeat) {
-			writeError(w, "Правило повторения указано в неправильном формате")
-			return
-		}
-
-		if date < todayStr && repeat == "" {
-			date = todayStr
-		}
-
-		if date < todayStr && repeat != "" {
-			next, errNext := NextDate(todayStr, date, repeat)
-			if errNext != nil || next == "" {
-				date = todayStr
-			} else {
-				date = next
-			}
-		}
-
-		t := &db.Task{
-			Date:    date,
-			Title:   title,
-			Comment: strings.TrimSpace(req.Comment),
-			Repeat:  repeat,
-		}
-
-		id, err := db.AddTask(t)
-		if err != nil {
-			writeError(w, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"id": id})
-
+		handleAddTask(w, r)
 	case http.MethodGet:
-		id := r.URL.Query().Get("id")
-		if id == "" {
-			writeError(w, errMissingID)
-			return
-		}
-		t, err := db.GetTask(id)
-		if err != nil {
-			// Если задача не найдена, отдаем кастомный текст "Задача не найдена"
-			writeError(w, "Задача не найдена")
-			return
-		}
-		writeJSON(w, http.StatusOK, t)
-
+		handleGetTask(w, r)
 	case http.MethodPut:
-		var t db.Task
-		if err := json.NewDecoder(r.Body).Decode(&t); err != nil {
-			writeError(w, errInvalidJSON)
-			return
-		}
-		if t.ID == "" {
-			writeError(w, errMissingID)
-			return
-		}
-
-		nowStr := r.URL.Query().Get("now")
-		var now time.Time
-		if nowStr != "" {
-			var errNow error
-			now, errNow = time.Parse(dateFormat, nowStr)
-			if errNow != nil {
-				now = time.Now()
-			}
-		} else {
-			now = time.Now()
-		}
-		todayStr := now.Format(dateFormat)
-
-		date, err := parseDate(t.Date, now)
-		if err != nil {
-			writeError(w, err.Error())
-			return
-		}
-
-		if strings.TrimSpace(t.Title) == "" {
-			writeError(w, "Не указан заголовок задачи")
-			return
-		}
-
-		t.Repeat = strings.TrimSpace(t.Repeat)
-		if !validRepeat(t.Repeat) {
-			writeError(w, "Правило повторения указано в неправильном формате")
-			return
-		}
-
-		// Корректировка даты в прошлом для PUT-запроса
-		if date < todayStr && t.Repeat == "" {
-			date = todayStr
-		}
-
-		if date < todayStr && t.Repeat != "" {
-			next, errNext := NextDate(todayStr, date, t.Repeat)
-			if errNext != nil || next == "" {
-				date = todayStr
-			} else {
-				date = next
-			}
-		}
-
-		t.Date = date
-		if err := db.UpdateTask(&t); err != nil {
-			writeError(w, err.Error())
-			return
-		}
-		// Возвращаем пустой JSON-объект в случае успеха
-		writeJSON(w, http.StatusOK, map[string]any{})
-
+		handleUpdateTask(w, r)
 	case http.MethodDelete:
-		id := r.URL.Query().Get("id")
-		if id == "" {
-			writeError(w, errMissingID)
-			return
-		}
-		if err := db.DeleteTask(id); err != nil {
-			writeError(w, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{})
-
+		handleDeleteTask(w, r)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+func handleAddTask(w http.ResponseWriter, r *http.Request) {
+	var req addTaskReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, errInvalidJSON)
+		return
+	}
+
+	now := parseContextTime(r)
+	todayStr := now.Format(dateFormat)
+
+	date, err := parseDate(req.Date, now)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		writeError(w, http.StatusBadRequest, "Не указан заголовок задачи")
+		return
+	}
+
+	repeat := strings.TrimSpace(req.Repeat)
+	if !validRepeat(repeat) {
+		writeError(w, http.StatusBadRequest, "Правило повторения указано в неправильном формате")
+		return
+	}
+
+	if date < todayStr && repeat == "" {
+		date = todayStr
+	}
+
+	if date < todayStr && repeat != "" {
+		next, errNext := NextDate(todayStr, date, repeat)
+		if errNext != nil || next == "" {
+			date = todayStr
+		} else {
+			date = next
+		}
+	}
+
+	t := &db.Task{
+		Date:    date,
+		Title:   title,
+		Comment: strings.TrimSpace(req.Comment),
+		Repeat:  repeat,
+	}
+
+	id, err := db.AddTask(t)
+	if err != nil {
+		log.Printf("ошибка добавления задачи: %v", err)
+		writeError(w, http.StatusInternalServerError, "Внутренняя ошибка сервера при сохранении")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"id": id})
+}
+
+func handleGetTask(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("id")
+	if id == "" {
+		writeError(w, http.StatusBadRequest, errMissingID)
+		return
+	}
+	t, err := db.GetTask(id)
+	if err != nil {
+		log.Printf("ошибка получения задачи %s: %v", id, err)
+		writeError(w, http.StatusInternalServerError, "Внутренняя ошибка сервера при поиске")
+		return
+	}
+	if t == nil {
+		writeError(w, http.StatusNotFound, "Задача не найдена")
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}
+func handleUpdateTask(w http.ResponseWriter, r *http.Request) {
+	var t db.Task
+	if err := json.NewDecoder(r.Body).Decode(&t); err != nil {
+		writeError(w, http.StatusBadRequest, errInvalidJSON)
+		return
+	}
+	if t.ID == "" {
+		writeError(w, http.StatusBadRequest, errMissingID)
+		return
+	}
+
+	now := parseContextTime(r)
+	todayStr := now.Format(dateFormat)
+
+	date, err := parseDate(t.Date, now)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	if strings.TrimSpace(t.Title) == "" {
+		writeError(w, http.StatusBadRequest, "Не указан заголовок задачи")
+		return
+	}
+
+	t.Repeat = strings.TrimSpace(t.Repeat)
+	if !validRepeat(t.Repeat) {
+		writeError(w, http.StatusBadRequest, "Правило повторения указано в неправильном формате")
+		return
+	}
+
+	if date < todayStr && t.Repeat == "" {
+		date = todayStr
+	}
+
+	if date < todayStr && t.Repeat != "" {
+		next, errNext := NextDate(todayStr, date, t.Repeat)
+		if errNext != nil || next == "" {
+			date = todayStr
+		} else {
+			date = next
+		}
+	}
+
+	t.Date = date
+	if err := db.UpdateTask(&t); err != nil {
+		log.Printf("ошибка обновления задачи %s: %v", t.ID, err)
+		writeError(w, http.StatusInternalServerError, "Внутренняя ошибка сервера при обновлении")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+func handleDeleteTask(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("id")
+	if id == "" {
+		writeError(w, http.StatusBadRequest, errMissingID)
+		return
+	}
+	if err := db.DeleteTask(id); err != nil {
+		log.Printf("ошибка удаления задачи %s: %v", id, err)
+		writeError(w, http.StatusInternalServerError, "Внутренняя ошибка сервера при удалении")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
 }

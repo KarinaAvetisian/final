@@ -1,72 +1,61 @@
 package api
 
 import (
-	"encoding/json"
+	"log"
 	"net/http"
-	"time"
 
 	"go1f/pkg/db"
 )
 
-// DoneTaskHandler обрабатывает POST /api/task/done
 func DoneTaskHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json; charset=UTF-8")
-
 	id := r.URL.Query().Get("id")
 	if id == "" {
-		writeError(w, "Не указан идентификатор")
+		writeError(w, http.StatusBadRequest, "Не указан идентификатор")
 		return
 	}
 
 	t, err := db.GetTask(id)
-	if err != nil || t == nil {
-		writeError(w, "Задача не найдена")
+	if err != nil {
+		log.Printf("ошибка получения задачи %s из базы данных: %v", id, err)
+		writeError(w, http.StatusInternalServerError, "Внутренняя ошибка сервера")
+		return
+	}
+	if t == nil {
+		writeError(w, http.StatusNotFound, "Задача не найдена")
 		return
 	}
 
-	// Одноразовая задача удаляется
 	if t.Repeat == "" {
 		if err := db.DeleteTask(id); err != nil {
-			writeError(w, "Задача не найдена")
+			log.Printf("ошибка удаления задачи %s: %v", id, err)
+			writeError(w, http.StatusInternalServerError, "Не удалось удалить задачу")
 			return
 		}
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]any{})
+		writeJSON(w, http.StatusOK, map[string]any{})
 		return
 	}
 
-	// Считываем "сегодня" (тест дергает реальное системное время вашего ПК)
-	nowStr := r.URL.Query().Get("now")
-	var now time.Time
-	if nowStr != "" {
-		var errNow error
-		now, errNow = time.Parse("20060102", nowStr)
-		if errNow != nil {
-			now = time.Now()
-		}
-	} else {
-		now = time.Now()
-	}
-	todayStr := now.Format("20060102")
+	now := parseContextTime(r)
+	todayStr := now.Format(dateFormat)
 
-	// Расчет следующей даты через нашу боевую функцию NextDate
 	next, err := NextDate(todayStr, t.Date, t.Repeat)
 	if err != nil || next == "" {
-		writeError(w, "Правило повторения указано в неправильном формате")
+		log.Printf("ошибка расчета следующей даты для задачи %s (правило: %s): %v", id, t.Repeat, err)
+		writeError(w, http.StatusBadRequest, "Правило повторения указано в неправильном формате")
 		return
 	}
 
 	// Обновляем дату в базе данных
 	if err := db.UpdateDate(id, next); err != nil {
-		writeError(w, err.Error())
+		log.Printf("ошибка обновления даты задачи %s: %v", id, err)
+		writeError(w, http.StatusInternalServerError, "Не удалось обновить задачу")
 		return
 	}
 
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]any{})
+	writeJSON(w, http.StatusOK, map[string]any{})
 }

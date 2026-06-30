@@ -2,7 +2,6 @@ package api
 
 import "net/http"
 
-// Оставляем только те заглушки, для которых еще нет отдельных файлов
 func SigninHandler(w http.ResponseWriter, r *http.Request) { w.Write([]byte("stub signin")) }
 
 type AppConfig struct {

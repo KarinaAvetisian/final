@@ -3,12 +3,12 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"log"
 	"os"
 
 	_ "modernc.org/sqlite"
 )
 
-// Глобальная переменная для подключения к базе данных
 var DB *sql.DB
 
 const tableSchema = `
@@ -25,12 +25,12 @@ const indexSchema = `CREATE INDEX IF NOT EXISTS idx_date ON scheduler(date);`
 func InitDB(dbFile string) error {
 	_, err := os.Stat(dbFile)
 	if os.IsNotExist(err) {
-		fmt.Println("Таблица отсутствует, создаем...")
+		log.Println("Таблица отсутствует, создаем...")
 	}
 
 	DB, err = sql.Open("sqlite", dbFile)
 	if err != nil {
-		return fmt.Errorf("невозможно открыть таблицу: %v", err)
+		return fmt.Errorf("невозможно открыть таблицу: %w", err)
 	}
 
 	if DB == nil {
@@ -38,15 +38,18 @@ func InitDB(dbFile string) error {
 	}
 
 	if err := DB.Ping(); err != nil {
-		return fmt.Errorf("ошибка пинга БД: %v", err)
+		DB.Close()
+		return fmt.Errorf("ошибка пинга БД: %w", err)
 	}
 
 	if _, err := DB.Exec(tableSchema); err != nil {
-		return fmt.Errorf("ошибка создания таблицы: %v", err)
+		DB.Close()
+		return fmt.Errorf("ошибка создания таблицы: %w", err)
 	}
 
 	if _, err := DB.Exec(indexSchema); err != nil {
-		return fmt.Errorf("ошибка создания индекса: %v", err)
+		DB.Close()
+		return fmt.Errorf("ошибка создания индекса: %w", err)
 	}
 
 	return nil

@@ -1,7 +1,7 @@
 package api
 
 import (
-	"encoding/json"
+	"log"
 	"net/http"
 
 	"go1f/pkg/db"
@@ -21,13 +21,11 @@ func TasksHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json; charset=UTF-8")
-
 	search := r.URL.Query().Get("search")
 	tasks, err := db.GetTasks(defaultTasksLimit, search)
 	if err != nil {
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		log.Printf("ошибка получения списка задач (search: %q): %v", search, err)
+		writeError(w, http.StatusInternalServerError, "Ошибка при получении списка задач из базы данных")
 		return
 	}
 
@@ -35,6 +33,5 @@ func TasksHandler(w http.ResponseWriter, r *http.Request) {
 		tasks = []*db.Task{}
 	}
 
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(tasksResponse{Tasks: tasks})
+	writeJSON(w, http.StatusOK, tasksResponse{Tasks: tasks})
 }
