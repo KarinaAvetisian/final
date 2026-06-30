@@ -1,0 +1,144 @@
+package db
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+type Task struct {
+	ID      string `json:"id" db:"id"`
+	Date    string `json:"date" db:"date"`
+	Title   string `json:"title" db:"title"`
+	Comment string `json:"comment" db:"comment"`
+	Repeat  string `json:"repeat" db:"repeat"`
+}
+
+func AddTask(t *Task) (string, error) {
+	res, err := DB.Exec(`INSERT INTO scheduler(date,title,comment,repeat) VALUES(?,?,?,?)`, t.Date, t.Title, t.Comment, t.Repeat)
+	if err != nil {
+		return "", fmt.Errorf("insert task: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return "", fmt.Errorf("lastInsertId: %w", err)
+	}
+	return fmt.Sprintf("%d", id), nil
+}
+
+func UpdateTask(t *Task) error {
+	res, err := DB.Exec(
+		`UPDATE scheduler SET date=?, title=?, comment=?, repeat=? WHERE id=?`,
+		t.Date, t.Title, t.Comment, t.Repeat, t.ID,
+	)
+	if err != nil {
+		return fmt.Errorf("update task: %w", err)
+	}
+
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("rowsAffected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("Задача не найдена")
+	}
+
+	return nil
+}
+
+func UpdateDate(id, date string) error {
+	_, err := DB.Exec(`UPDATE scheduler SET date=? WHERE id=?`, date, id)
+	if err != nil {
+		return fmt.Errorf("update date: %w", err)
+	}
+	return nil
+}
+
+func GetTask(id string) (*Task, error) {
+	row := DB.QueryRow(`SELECT id,date,title,comment,repeat FROM scheduler WHERE id=?`, id)
+	var t Task
+	err := row.Scan(&t.ID, &t.Date, &t.Title, &t.Comment, &t.Repeat)
+	if err != nil {
+
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("scan task: %w", err)
+	}
+	return &t, nil
+}
+
+func DeleteTask(id string) error {
+	res, err := DB.Exec(`DELETE FROM scheduler WHERE id=?`, id)
+	if err != nil {
+		return fmt.Errorf("delete task: %w", err)
+	}
+
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("rowsAffected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("Задача не найдена")
+	}
+
+	return nil
+}
+
+func GetTasks(limit int, search string) ([]*Task, error) {
+	var rows *sql.Rows
+	var err error
+
+	search = strings.TrimSpace(search)
+
+	if search == "" {
+		rows, err = DB.Query(
+			`SELECT id,date,title,comment,repeat FROM scheduler ORDER BY date LIMIT ?`,
+			limit,
+		)
+	} else if _, parseErr := time.Parse("20060102", search); parseErr == nil {
+		rows, err = DB.Query(
+			`SELECT id,date,title,comment,repeat FROM scheduler WHERE date=? ORDER BY date LIMIT ?`,
+			search, limit,
+		)
+	} else if len(search) == 10 && search[2] == '.' && search[5] == '.' {
+		t, parseErr := time.Parse("02.01.2006", search)
+		if parseErr != nil {
+			return nil, fmt.Errorf("parse search date: %w", parseErr)
+		}
+		rows, err = DB.Query(
+			`SELECT id,date,title,comment,repeat FROM scheduler WHERE date=? ORDER BY date LIMIT ?`,
+			t.Format("20060102"), limit,
+		)
+	} else {
+		like := "%" + search + "%"
+		rows, err = DB.Query(
+			`SELECT id,date,title,comment,repeat FROM scheduler
+			 WHERE title LIKE ? OR comment LIKE ?
+			 ORDER BY date LIMIT ?`,
+			like, like, limit,
+		)
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("query tasks: %w", err)
+	}
+	defer rows.Close()
+
+	res := []*Task{}
+	for rows.Next() {
+		var t Task
+		if err := rows.Scan(&t.ID, &t.Date, &t.Title, &t.Comment, &t.Repeat); err != nil {
+			return nil, fmt.Errorf("scan: %w", err)
+		}
+		res = append(res, &t)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("rows iteration: %w", err)
+	}
+
+	return res, nil
+}
